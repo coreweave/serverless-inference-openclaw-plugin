@@ -231,11 +231,15 @@ describe("public SDK migration", () => {
     const provider = await registerSingleProviderPlugin(plugin);
     expect(provider.envVars).toEqual(["FORGE_API_KEY", "COREWEAVE_API_KEY"]);
     expect(manifest.setup.providers[0]?.envVars).toEqual(provider.envVars);
+    expect(manifest.providerAuthChoices[0]).toMatchObject({
+      choiceLabel: "Forge API key",
+      cliDescription: "Forge API key",
+    });
     expect(provider.auth[0]).toMatchObject({
       id: "api-key",
       kind: "api_key",
-      label: "FORGE_API_KEY",
-      wizard: { choiceId: "coreweave-api-key", choiceLabel: "FORGE_API_KEY", groupId: "coreweave" },
+      label: "Forge API key",
+      wizard: { choiceId: "coreweave-api-key", choiceLabel: "Forge API key", groupId: "coreweave" },
     });
   });
 

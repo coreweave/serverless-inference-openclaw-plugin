@@ -18,7 +18,7 @@ openclaw plugins inspect coreweave --runtime --json
 
 ## Setup
 
-Create your `FORGE_API_KEY` in [Forge settings](https://forge.coreweave.com/settings).
+Create your Forge API key in [Forge settings](https://forge.coreweave.com/settings).
 
 ```bash
 # Interactive

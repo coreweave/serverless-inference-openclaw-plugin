@@ -13,7 +13,7 @@
       "provider": "coreweave",
       "method": "api-key",
       "choiceId": "coreweave-api-key",
-      "choiceLabel": "FORGE_API_KEY",
+      "choiceLabel": "Forge API key",
       "appGuidedSecret": true,
       "groupId": "coreweave",
       "groupLabel": "CoreWeave",
@@ -21,7 +21,7 @@
       "optionKey": "coreweaveApiKey",
       "cliFlag": "--coreweave-api-key",
       "cliOption": "--coreweave-api-key <key>",
-      "cliDescription": "FORGE_API_KEY"
+      "cliDescription": "Forge API key"
     }
   ],
   "configSchema": {
