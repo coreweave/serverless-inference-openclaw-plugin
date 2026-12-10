@@ -5,8 +5,9 @@
 // CoreWeave tests cover catalog auth gating and the optional project header.
 import { registerSingleProviderPlugin } from "./test-helpers.js";
 import type { ModelProviderConfig } from "./model-types.js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./index.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import packageMetadata from "./package.json" with { type: "json" };
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { applyCoreweaveConfig } from "./onboard.js";
@@ -225,14 +226,25 @@ describe("public SDK migration", () => {
     });
   });
 
-  it("uses the public auth helper with the existing CLI choice and environment variable", async () => {
+  it.each([
+    [undefined, undefined, "FORGE_API_KEY"],
+    ["forge-test", "legacy-test", "FORGE_API_KEY"],
+    [undefined, "legacy-test", "COREWEAVE_API_KEY"],
+  ])("selects the setup environment variable (case %#)", async (forge, legacy, expected) => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv("FORGE_API_KEY", forge);
+    vi.stubEnv("COREWEAVE_API_KEY", legacy);
     const provider = await registerSingleProviderPlugin(plugin);
     const auth = provider.auth[0]!;
-    expect(provider.envVars).toEqual(["COREWEAVE_API_KEY"]);
+    expect(provider.envVars).toEqual(["FORGE_API_KEY", "COREWEAVE_API_KEY"]);
+    expect(manifest.setup.providers[0]?.envVars).toEqual(provider.envVars);
     expect(auth).toMatchObject({
       id: "api-key",
       kind: "api_key",
-      wizard: { choiceId: "coreweave-api-key", groupId: "coreweave" },
+      label: "FORGE_API_KEY",
+      wizard: { choiceId: "coreweave-api-key", choiceLabel: "FORGE_API_KEY", groupId: "coreweave" },
     });
     const resolveApiKey = vi.fn().mockResolvedValue({ key: "test-key", source: "flag" });
     expect(
@@ -245,7 +257,7 @@ describe("public SDK migration", () => {
       provider: "coreweave",
       flagValue: "test-key",
       flagName: "--coreweave-api-key",
-      envVar: "COREWEAVE_API_KEY",
+      envVar: expected,
     });
   });
 
