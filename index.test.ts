@@ -7,7 +7,9 @@ import { registerSingleProviderPlugin } from "./test-helpers.js";
 import type { ModelProviderConfig } from "./model-types.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import packageMetadata from "./package.json" with { type: "json" };
+import { resolveEnvApiKey } from "openclaw/plugin-sdk/provider-auth";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { applyCoreweaveConfig } from "./onboard.js";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -225,28 +227,57 @@ describe("public SDK migration", () => {
     });
   });
 
-  it("uses the public auth helper with the existing CLI choice and environment variable", async () => {
+  it("advertises both environment variables and the Forge key label", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
-    const auth = provider.auth[0]!;
-    expect(provider.envVars).toEqual(["COREWEAVE_API_KEY"]);
-    expect(auth).toMatchObject({
+    expect(provider.envVars).toEqual(["FORGE_API_KEY", "COREWEAVE_API_KEY"]);
+    expect(manifest.setup.providers[0]?.envVars).toEqual(provider.envVars);
+    expect(manifest.providerAuthChoices[0]).toMatchObject({
+      choiceLabel: "Forge API key",
+      cliDescription: "Forge API key",
+    });
+    expect(provider.auth[0]).toMatchObject({
       id: "api-key",
       kind: "api_key",
-      wizard: { choiceId: "coreweave-api-key", groupId: "coreweave" },
+      label: "Forge API key",
+      wizard: { choiceId: "coreweave-api-key", choiceLabel: "Forge API key", groupId: "coreweave" },
     });
-    const resolveApiKey = vi.fn().mockResolvedValue({ key: "test-key", source: "flag" });
-    expect(
-      await auth.validateNonInteractive!({
-        opts: { coreweaveApiKey: "test-key" },
-        resolveApiKey,
-      } as never),
-    ).toBe(true);
-    expect(resolveApiKey).toHaveBeenCalledWith({
+  });
+
+  it.each([
+    [undefined, undefined, undefined],
+    ["forge-test", undefined, "forge-test"],
+    ["forge-test", "legacy-test", "forge-test"],
+    [undefined, "legacy-test", "legacy-test"],
+    ["", "legacy-test", "legacy-test"],
+    ["   ", "legacy-test", "legacy-test"],
+  ])("resolves the first usable key declared by the manifest (case %#)", (forge, legacy, expected) => {
+    const env = { FORGE_API_KEY: forge, COREWEAVE_API_KEY: legacy };
+    const result = resolveEnvApiKey("coreweave", env, {
+      candidateMap: { coreweave: manifest.setup.providers[0]!.envVars },
+      aliasMap: {},
+      authEvidenceMap: {},
+    });
+    expect(result?.apiKey).toBe(expected);
+  });
+
+  it.each([
+    ["ref", "flag-test"],
+    ["ref", undefined],
+    ["plaintext", "flag-test"],
+  ] as const)("passes the CLI key through to OpenClaw in %s mode (case %#)", async (mode, flag) => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const auth = provider.auth[0]!;
+    const resolveApiKey = vi.fn().mockResolvedValue(null);
+    const ctx = { opts: { coreweaveApiKey: flag, secretInputMode: mode }, resolveApiKey };
+    await auth.validateNonInteractive!(ctx as never);
+    await auth.runNonInteractive!(ctx as never);
+    const input = {
       provider: "coreweave",
-      flagValue: "test-key",
       flagName: "--coreweave-api-key",
-      envVar: "COREWEAVE_API_KEY",
-    });
+      envVar: "FORGE_API_KEY",
+      flagValue: flag,
+    };
+    expect(resolveApiKey.mock.calls).toEqual([[input], [input]]);
   });
 
   it("captures a supplied API key through the real public auth helper", async () => {

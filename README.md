@@ -3,8 +3,7 @@
 An [OpenClaw](https://github.com/openclaw/openclaw) model provider plugin for
 **CoreWeave Serverless Inference** (formerly **Weights & Biases Inference**) —
 open models (Kimi, GLM, DeepSeek, Qwen, Llama, Nemotron, gpt-oss, …) served on
-CoreWeave GPUs through an OpenAI-compatible API. Authenticate with your existing
-Weights & Biases account.
+CoreWeave GPUs through an OpenAI-compatible API. Authenticate with your Forge API key.
 
 Provider id: `coreweave` · Model refs: `coreweave/<vendor>/<model>` (e.g.
 `coreweave/moonshotai/Kimi-K2.6`).
@@ -19,20 +18,22 @@ openclaw plugins inspect coreweave --runtime --json
 
 ## Setup
 
-Get an API key at [wandb.ai/authorize](https://wandb.ai/authorize), then:
+Create your Forge API key in [Forge settings](https://forge.coreweave.com/settings).
 
 ```bash
 # Interactive
 openclaw onboard --auth-choice coreweave-api-key
 
 # Or via environment variable
-export COREWEAVE_API_KEY="your-key"
+export FORGE_API_KEY="your-key"
 
 # Non-interactive
 openclaw onboard --non-interactive \
   --auth-choice coreweave-api-key \
   --coreweave-api-key "your-key"
 ```
+
+The plugin also accepts `COREWEAVE_API_KEY` for existing setups. If you set both variables, `FORGE_API_KEY` takes precedence.
 
 Verify:
 
@@ -100,7 +101,7 @@ for field mapping and lifecycle details.
 
 ```json5
 {
-  env: { COREWEAVE_API_KEY: "..." },
+  env: { FORGE_API_KEY: "..." },
   plugins: { entries: { coreweave: { config: { project: "my-team/my-project" } } } },
   agents: { defaults: { model: { primary: "coreweave/moonshotai/Kimi-K2.6" } } },
   models: {
@@ -108,7 +109,7 @@ for field mapping and lifecycle details.
     providers: {
       coreweave: {
         baseUrl: "https://api.inference.wandb.ai/v1",
-        apiKey: "${COREWEAVE_API_KEY}",
+        apiKey: "${FORGE_API_KEY}",
         api: "openai-completions",
         models: [
           {
@@ -129,8 +130,8 @@ for field mapping and lifecycle details.
 
 ## Troubleshooting
 
-- **API key not recognized** — check that `COREWEAVE_API_KEY` is set without printing its value; rotate at
-  [wandb.ai/authorize](https://wandb.ai/authorize).
+- **API key not recognized** — check that the gateway can read `FORGE_API_KEY` without printing its value. You can rotate the key in
+  [Forge settings](https://forge.coreweave.com/settings).
 - **Attributing usage to a team/project** — usage attribution is optional; set
   the `project` plugin config to `team/project` if you belong to multiple teams.
 - **Connection issues** — the endpoint is `https://api.inference.wandb.ai/v1`;
