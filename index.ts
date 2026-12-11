@@ -6,15 +6,11 @@
 import {
   definePluginEntry,
   type ProviderPlugin,
-  type ProviderAuthMethodNonInteractiveContext,
   type UnifiedModelCatalogEntry,
   type OpenClawPluginDefinition,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
-import {
-  createProviderApiKeyAuthMethod,
-  normalizeSecretInputModeInput,
-} from "openclaw/plugin-sdk/provider-auth";
+import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { applyCoreweaveConfig, COREWEAVE_DEFAULT_MODEL_REF } from "./onboard.js";
 import { buildCoreweaveProvider, buildStaticCoreweaveProvider } from "./provider-catalog.js";
@@ -28,60 +24,40 @@ function resolveProjectScope(ctx: {
   return normalizeOptionalString(resolvePluginConfigObject(ctx.config, PROVIDER_ID)?.project);
 }
 
-const apiKeyAuth = createProviderApiKeyAuthMethod({
-  providerId: PROVIDER_ID,
-  methodId: "api-key",
-  label: "Forge API key",
-  hint: "Open models on CoreWeave GPUs (formerly Weights & Biases Inference)",
-  optionKey: "coreweaveApiKey",
-  flagName: "--coreweave-api-key",
-  envVar: "FORGE_API_KEY",
-  promptMessage: "Enter Forge API key",
-  defaultModel: COREWEAVE_DEFAULT_MODEL_REF,
-  applyConfig: (cfg) => applyCoreweaveConfig(cfg),
-  noteTitle: "CoreWeave",
-  noteMessage: [
-    "CoreWeave Serverless Inference (formerly Weights & Biases Inference) serves",
-    "open models on CoreWeave GPUs through an OpenAI-compatible API.",
-    "Get your Forge API key at https://forge.coreweave.com/settings",
-    "Optional: set the plugin `project` config ('team/project') to attribute usage;",
-    "otherwise W&B uses your default entity and an 'inference' project.",
-  ].join("\n"),
-  wizard: {
-    groupLabel: "CoreWeave",
-    groupId: PROVIDER_ID,
-    choiceId: "coreweave-api-key",
-    choiceLabel: "Forge API key",
-    methodId: "api-key",
-    groupHint: "Open models on CoreWeave GPUs (formerly Weights & Biases Inference)",
-  },
-});
-
-function cliKeyResolver(
-  ctx: Pick<ProviderAuthMethodNonInteractiveContext, "opts" | "resolveApiKey">,
-): ProviderAuthMethodNonInteractiveContext["resolveApiKey"] {
-  return (params) => {
-    if (params.flagValue && normalizeSecretInputModeInput(ctx.opts.secretInputMode) === "ref") {
-      // Require an environment-backed reference and let OpenClaw try both declared names.
-      return ctx.resolveApiKey({ ...params, flagValue: undefined, allowProfile: false });
-    }
-    return ctx.resolveApiKey(params);
-  };
-}
-
 const provider: ProviderPlugin = {
   id: PROVIDER_ID,
   envVars: ["FORGE_API_KEY", "COREWEAVE_API_KEY"],
   label: "CoreWeave",
   docsPath: "https://github.com/coreweave/serverless-inference-openclaw-plugin#readme",
   auth: [
-    {
-      ...apiKeyAuth,
-      validateNonInteractive: (ctx) =>
-        apiKeyAuth.validateNonInteractive!({ ...ctx, resolveApiKey: cliKeyResolver(ctx) }),
-      runNonInteractive: (ctx) =>
-        apiKeyAuth.runNonInteractive!({ ...ctx, resolveApiKey: cliKeyResolver(ctx) }),
-    },
+    createProviderApiKeyAuthMethod({
+      providerId: PROVIDER_ID,
+      methodId: "api-key",
+      label: "Forge API key",
+      hint: "Open models on CoreWeave GPUs (formerly Weights & Biases Inference)",
+      optionKey: "coreweaveApiKey",
+      flagName: "--coreweave-api-key",
+      envVar: "FORGE_API_KEY",
+      promptMessage: "Enter Forge API key",
+      defaultModel: COREWEAVE_DEFAULT_MODEL_REF,
+      applyConfig: (cfg) => applyCoreweaveConfig(cfg),
+      noteTitle: "CoreWeave",
+      noteMessage: [
+        "CoreWeave Serverless Inference (formerly Weights & Biases Inference) serves",
+        "open models on CoreWeave GPUs through an OpenAI-compatible API.",
+        "Get your Forge API key at https://forge.coreweave.com/settings",
+        "Optional: set the plugin `project` config ('team/project') to attribute usage;",
+        "otherwise W&B uses your default entity and an 'inference' project.",
+      ].join("\n"),
+      wizard: {
+        groupLabel: "CoreWeave",
+        groupId: PROVIDER_ID,
+        choiceId: "coreweave-api-key",
+        choiceLabel: "Forge API key",
+        methodId: "api-key",
+        groupHint: "Open models on CoreWeave GPUs (formerly Weights & Biases Inference)",
+      },
+    }),
   ],
   catalog: {
     order: "simple",

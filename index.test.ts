@@ -261,17 +261,22 @@ describe("public SDK migration", () => {
   });
 
   it.each([
-    ["ref", "flag-test", { flagValue: undefined, allowProfile: false }],
-    ["ref", undefined, { flagValue: undefined }],
-    ["plaintext", "flag-test", { flagValue: "flag-test" }],
-  ] as const)("resolves CLI input for %s mode (case %#)", async (mode, flag, expected) => {
+    ["ref", "flag-test"],
+    ["ref", undefined],
+    ["plaintext", "flag-test"],
+  ] as const)("passes the CLI key through to OpenClaw in %s mode (case %#)", async (mode, flag) => {
     const provider = await registerSingleProviderPlugin(plugin);
     const auth = provider.auth[0]!;
     const resolveApiKey = vi.fn().mockResolvedValue(null);
     const ctx = { opts: { coreweaveApiKey: flag, secretInputMode: mode }, resolveApiKey };
     await auth.validateNonInteractive!(ctx as never);
     await auth.runNonInteractive!(ctx as never);
-    const input = { provider: "coreweave", flagName: "--coreweave-api-key", envVar: "FORGE_API_KEY", ...expected };
+    const input = {
+      provider: "coreweave",
+      flagName: "--coreweave-api-key",
+      envVar: "FORGE_API_KEY",
+      flagValue: flag,
+    };
     expect(resolveApiKey.mock.calls).toEqual([[input], [input]]);
   });
 
