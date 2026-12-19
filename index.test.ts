@@ -11,26 +11,11 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 import packageMetadata from "./package.json" with { type: "json" };
 import { resolveEnvApiKey } from "openclaw/plugin-sdk/provider-auth";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { COREWEAVE_CATALOG_URL } from "./catalog.js";
 import { applyCoreweaveConfig } from "./onboard.js";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { UnifiedModelCatalogProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 
-vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => ({
-  ...(await original<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
-  fetchWithSsrFGuard: vi.fn(),
-}));
-
-const expectedUserAgent = `openclaw-coreweave/${packageMetadata.version}`;
-const guardedFetch = vi.mocked(fetchWithSsrFGuard);
-beforeEach(() => {
-  vi.useRealTimers();
-  guardedFetch.mockReset();
-  guardedFetch.mockImplementation(async () => ({
-    response: new Response(JSON.stringify({ data: [] })),
-    finalUrl: `${COREWEAVE_BASE_URL}/models`,
-    release: async () => {},
-  }));
-});
 import {
   discoverCoreweaveModels,
   coreweaveModelRowsCacheKey,
@@ -40,9 +25,30 @@ import {
   mapCoreweaveModelRows,
 } from "./models.js";
 
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => ({
+  ...(await original<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
+  fetchWithSsrFGuard: vi.fn(),
+}));
+
+const expectedUserAgent = `openclaw-coreweave/${packageMetadata.version}`;
+const guardedFetch = vi.mocked(fetchWithSsrFGuard);
+function mockListing(response: Response, release: () => Promise<void> = async () => {}) {
+  guardedFetch.mockImplementation(async ({ url }) =>
+    url === COREWEAVE_CATALOG_URL
+      ? { response: new Response(null, { status: 503 }), finalUrl: url, release: async () => {} }
+      : { response: response.clone(), finalUrl: url, release },
+  );
+}
+
+beforeEach(() => {
+  vi.useRealTimers();
+  guardedFetch.mockReset();
+  mockListing(Response.json({ data: [{ id: COREWEAVE_MODEL_CATALOG[0]!.id }] }));
+});
+
 type CatalogCtx = {
   config: unknown;
-  resolveProviderApiKey: () => { apiKey: string | undefined };
+  resolveProviderApiKey: () => { apiKey: string | undefined; discoveryApiKey?: string };
 };
 
 // ProviderCatalogResult is a union; narrow to the single-provider variant.
@@ -90,7 +96,7 @@ describe("coreweave provider plugin", () => {
       input: ["text", "image"],
       contextWindow: 1048576,
       maxTokens: 1048576,
-      cost: { input: 0.2, output: 0.65, cacheRead: 0.03 },
+      cost: { input: 0.13, output: 0.59, cacheRead: 0.002 },
       compat: { supportsUsageInStreaming: false },
     });
     expect(models[1]).toMatchObject({
@@ -113,14 +119,20 @@ describe("coreweave provider plugin", () => {
     expect(provider).toBeNull();
   });
 
-  it("returns the static catalog with the resolved API key when a key is present", async () => {
+  it("uses the discovery secret for the listing and preserves the provider key reference", async () => {
     const provider = await runLiveCatalog({
       config: {},
-      resolveProviderApiKey: () => ({ apiKey: "test-key" }),
+      resolveProviderApiKey: () => ({ apiKey: "profile-marker", discoveryApiKey: "test-key" }),
     });
     expect(provider?.baseUrl).toBe(COREWEAVE_BASE_URL);
-    expect(provider?.apiKey).toBe("test-key");
-    expect(provider?.models?.length ?? 0).toBeGreaterThan(0);
+    expect(provider?.apiKey).toBe("profile-marker");
+    expect(provider?.models.map((row) => row.id)).toEqual([COREWEAVE_MODEL_CATALOG[0]!.id]);
+    expect(guardedFetch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: `${COREWEAVE_BASE_URL}/models`,
+        init: { headers: expect.objectContaining({ Authorization: "Bearer test-key" }) },
+      }),
+    );
     expect(provider?.headers).toEqual({ "User-Agent": expectedUserAgent });
   });
 
@@ -144,8 +156,10 @@ describe("coreweave provider plugin", () => {
     expect(COREWEAVE_MODEL_CATALOG.some((m) => m.id === defaultId)).toBe(true);
   });
 
-  it("excludes models past their published retirement date", () => {
+  it("excludes deprecated and retired models from the snapshot", () => {
     const retiredIds = [
+      "deepseek-ai/DeepSeek-V3.1",
+      "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B",
       "deepseek-ai/DeepSeek-V4-Flash",
       "deepseek-ai/DeepSeek-V4-Pro",
       "ibm-granite/granite-4.1-8b",
@@ -219,12 +233,12 @@ describe("public SDK migration", () => {
       apiKey: "saved-key",
       headers: { "openai-project": "team/project", "User-Agent": expectedUserAgent },
     });
-    expect(next.models?.providers?.coreweave?.models[0]).toEqual(custom);
-    expect(next.models?.providers?.coreweave?.models).toHaveLength(COREWEAVE_MODEL_CATALOG.length);
+    expect(next.models?.providers?.coreweave?.models).toEqual([custom]);
     expect(applyCoreweaveConfig(next)).toEqual(next);
-    expect(applyCoreweaveConfig({}).agents?.defaults?.model).toEqual({
-      primary: COREWEAVE_DEFAULT_MODEL_REF,
-    });
+    const fresh = applyCoreweaveConfig({});
+    expect(fresh.agents?.defaults?.model).toEqual({ primary: COREWEAVE_DEFAULT_MODEL_REF });
+    expect(fresh.agents?.defaults?.models).toBeUndefined();
+    expect(fresh.models?.providers?.coreweave?.models).toEqual([]);
   });
 
   it("advertises both environment variables and the Forge key label", async () => {
@@ -302,14 +316,13 @@ describe("public SDK migration", () => {
       },
     ]);
     expect(result.defaultModel).toBe(COREWEAVE_DEFAULT_MODEL_REF);
-    expect(result.configPatch?.models?.providers?.coreweave?.models).toHaveLength(
-      COREWEAVE_MODEL_CATALOG.length,
-    );
+    expect(result.configPatch?.models?.providers?.coreweave?.models).toEqual([]);
   });
 
   it("registers static and authenticated unified catalogs without changing model labels", async () => {
     let catalog: UnifiedModelCatalogProviderPlugin | undefined;
     plugin.register?.({
+      registerCli() {},
       registerProvider() {},
       registerModelCatalogProvider(value: UnifiedModelCatalogProviderPlugin) {
         catalog = value;
@@ -343,13 +356,9 @@ describe("public SDK migration", () => {
   it("sends scoped credentials, releases the response, and isolates expiring cache entries", async () => {
     vi.useFakeTimers();
     const release = vi.fn().mockResolvedValue(undefined);
-    guardedFetch.mockImplementation(async () => ({
-      response: new Response(JSON.stringify({ data: [{ id: "MiniMaxAI/MiniMax-M3" }] })),
-      finalUrl: `${COREWEAVE_BASE_URL}/models`,
-      release,
-    }));
+    mockListing(Response.json({ data: [{ id: "MiniMaxAI/MiniMax-M3" }] }), release);
     expect(await discoverCoreweaveModels("cache-key", "team/one")).toHaveLength(1);
-    expect(guardedFetch).toHaveBeenLastCalledWith(
+    expect(guardedFetch).toHaveBeenCalledWith(
       expect.objectContaining({
         timeoutMs: 10000,
         policy: expect.any(Object),
@@ -365,39 +374,37 @@ describe("public SDK migration", () => {
     );
     expect(release).toHaveBeenCalledTimes(1);
     await discoverCoreweaveModels("cache-key", "team/one");
-    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
     await discoverCoreweaveModels("different-key", "team/one");
     await discoverCoreweaveModels("cache-key", "team/two");
-    expect(guardedFetch).toHaveBeenCalledTimes(3);
+    expect(release).toHaveBeenCalledTimes(3);
     vi.advanceTimersByTime(5 * 60 * 1000 + 1);
     await discoverCoreweaveModels("cache-key", "team/one");
-    expect(guardedFetch).toHaveBeenCalledTimes(4);
+    expect(release).toHaveBeenCalledTimes(4);
     vi.useRealTimers();
   });
 
-  it.each([
-    new Response("", { status: 401 }),
-    new Response("bad json"),
-    new Response(JSON.stringify({ data: [] })),
-  ])("falls back and retries unsuccessful discovery without caching it", async (response) => {
+  it.each([new Response(null, { status: 401 }), new Response("bad json")])(
+    "retries a failed scoped listing without treating all bundled IDs as available",
+    async (response) => {
+      const release = vi.fn().mockResolvedValue(undefined);
+      mockListing(response, release);
+      expect(await discoverCoreweaveModels("failure-key")).toEqual([]);
+      expect(await discoverCoreweaveModels("failure-key")).toEqual([]);
+      expect(release).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("caches an authoritative empty listing", async () => {
     const release = vi.fn().mockResolvedValue(undefined);
-    guardedFetch.mockImplementation(async () => ({
-      response: response.clone(),
-      finalUrl: `${COREWEAVE_BASE_URL}/models`,
-      release,
-    }));
-    expect(await discoverCoreweaveModels("failure-key")).toHaveLength(
-      COREWEAVE_MODEL_CATALOG.length,
-    );
-    await discoverCoreweaveModels("failure-key");
-    expect(guardedFetch).toHaveBeenCalledTimes(2);
-    expect(release).toHaveBeenCalledTimes(2);
+    mockListing(Response.json({ data: [] }), release);
+    expect(await discoverCoreweaveModels("empty-key")).toEqual([]);
+    expect(await discoverCoreweaveModels("empty-key")).toEqual([]);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back when the guarded request rejects", async () => {
+  it("does not infer access when the scoped request times out", async () => {
     guardedFetch.mockRejectedValue(new Error("request timeout"));
-    expect(await discoverCoreweaveModels("timeout-key")).toHaveLength(
-      COREWEAVE_MODEL_CATALOG.length,
-    );
+    expect(await discoverCoreweaveModels("timeout-key")).toEqual([]);
   });
 });

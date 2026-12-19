@@ -22,7 +22,7 @@ export function buildStaticCoreweaveProvider(): ModelProviderConfig {
   };
 }
 
-/** Builds the CoreWeave provider with live model discovery, falling back to static. */
+/** Builds the CoreWeave provider from the scoped live listing. */
 export async function buildCoreweaveProvider(
   apiKey?: string,
   project?: string,

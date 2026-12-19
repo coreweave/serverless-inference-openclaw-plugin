@@ -9,6 +9,7 @@ import {
   type UnifiedModelCatalogEntry,
   type OpenClawPluginDefinition,
 } from "openclaw/plugin-sdk/plugin-entry";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -62,17 +63,16 @@ const provider: ProviderPlugin = {
   catalog: {
     order: "simple",
     run: async (ctx) => {
-      const apiKey = ctx.resolveProviderApiKey(PROVIDER_ID).apiKey;
+      const { apiKey, discoveryApiKey } = ctx.resolveProviderApiKey(PROVIDER_ID);
       if (!apiKey) {
         return null;
       }
-      // Optional W&B usage attribution: when set, openai-project scopes every
-      // request (chat AND model discovery). When unset, W&B applies the default
-      // entity and an 'inference' project, so no header is sent.
+      // Only the authenticated listing needs the resolved key. Keep OpenClaw's
+      // reference in the returned provider so a secret never replaces its marker.
       const project = resolveProjectScope(ctx);
       return {
         provider: {
-          ...(await buildCoreweaveProvider(apiKey, project)),
+          ...(await buildCoreweaveProvider(discoveryApiKey ?? apiKey, project)),
           apiKey,
         },
       };
@@ -107,6 +107,21 @@ const plugin: OpenClawPluginDefinition = definePluginEntry({
   name: "CoreWeave",
   description: "CoreWeave Serverless Inference model provider plugin for OpenClaw",
   register(api) {
+    api.registerCli(
+      ({ program }) => {
+        program
+          .command("coreweave")
+          .description(manifest.cliCommands[0]!.description)
+          .command("migrate")
+          .description("Preview removal of model definitions copied by earlier CoreWeave setup")
+          .option("--apply", "Remove unchanged generated definitions and keep custom settings")
+          .action(async ({ apply }) => {
+            const { migrateCatalog } = await import("./migrate-catalog.js");
+            await migrateCatalog(apply);
+          });
+      },
+      { descriptors: manifest.cliCommands },
+    );
     api.registerProvider(provider);
     api.registerModelCatalogProvider({
       provider: PROVIDER_ID,

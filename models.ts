@@ -5,6 +5,7 @@
 // CoreWeave Serverless Inference model catalog plus live model discovery.
 // Endpoint is still the W&B inference host after the CoreWeave rebrand.
 import { createHash } from "node:crypto";
+import { COREWEAVE_CATALOG_URL, readCoreweaveCatalog } from "./catalog.js";
 import type { ModelDefinitionConfig } from "./model-types.js";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -33,8 +34,9 @@ const COREWEAVE_DEFAULT_COST = {
 };
 const COREWEAVE_DISCOVERY_TIMEOUT_MS = 10_000;
 const COREWEAVE_DISCOVERY_CACHE_TTL_MS = 5 * 60 * 1000;
+const COREWEAVE_DISCOVERY_MAX_AGE_MS = 60 * 60 * 1000;
 
-/** Bundled CoreWeave catalog rows, sourced from the manifest single source of truth. */
+/** Credential-free setup and cold-start fallback when public metadata is unavailable. */
 export const COREWEAVE_MODEL_CATALOG: ModelDefinitionConfig[] = catalog.models.map((model) => ({
   ...model,
   input: model.input.map((input): "text" | "image" => {
@@ -53,7 +55,8 @@ type CoreweaveCatalogEntry = Omit<ModelDefinitionConfig, "cost"> & {
 export function buildCoreweaveModelDefinition(entry: CoreweaveCatalogEntry): ModelDefinitionConfig {
   return {
     ...entry,
-    cost: entry.cost ?? COREWEAVE_DEFAULT_COST,
+    input: [...entry.input],
+    cost: { ...(entry.cost ?? COREWEAVE_DEFAULT_COST) },
     compat: {
       supportsUsageInStreaming: false,
       ...entry.compat,
@@ -61,121 +64,119 @@ export function buildCoreweaveModelDefinition(entry: CoreweaveCatalogEntry): Mod
   };
 }
 
-function staticCoreweaveModelDefinitions(): ModelDefinitionConfig[] {
-  return COREWEAVE_MODEL_CATALOG.map(buildCoreweaveModelDefinition);
-}
-
 interface CoreweaveModelRow {
   id?: unknown;
 }
 
-/**
- * Cache key for live `/models` discovery. Scopes by endpoint, the optional
- * project (the openai-project scope applies to the listing request too), and the
- * actual credential — so distinct keys or projects never share a cached row set.
- * Keying on the raw credential is safe because the discovery cache hashes key parts.
- */
-export function coreweaveModelRowsCacheKey(params: {
-  apiKey?: string;
-  project?: string;
-}): readonly string[] {
-  return [
-    "coreweave",
-    "model-rows",
-    `${COREWEAVE_BASE_URL}/models`,
-    params.apiKey ?? "",
-    params.project ?? "",
-  ];
+/** Keep account listings scoped without retaining the raw key in the cache. */
+export function coreweaveModelRowsCacheKey(params: { apiKey?: string; project?: string }): string {
+  return createHash("sha256")
+    .update(JSON.stringify([COREWEAVE_BASE_URL, params.apiKey ?? "", params.project ?? ""]))
+    .digest("hex");
 }
 
-const discoveryCache = new Map<string, { expires: number; rows: readonly unknown[] }>();
+const bundled = new Map(COREWEAVE_MODEL_CATALOG.map((model) => [model.id, model]));
 
-async function fetchCoreweaveModelRows(
-  apiKey?: string,
-  project?: string,
-): Promise<readonly unknown[]> {
-  const key = createHash("sha256")
-    .update(JSON.stringify(coreweaveModelRowsCacheKey({ apiKey, project })))
-    .digest("hex");
-  const cached = discoveryCache.get(key);
-  if (cached && cached.expires > Date.now()) return cached.rows;
-  discoveryCache.delete(key);
+async function fetchJson(url: string, headers: Record<string, string>): Promise<unknown> {
   const { response, release } = await fetchWithSsrFGuard({
-    url: `${COREWEAVE_BASE_URL}/models`,
+    url,
     timeoutMs: COREWEAVE_DISCOVERY_TIMEOUT_MS,
-    init: {
-      headers: {
-        Accept: "application/json",
-        ...COREWEAVE_REQUEST_HEADERS,
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-        ...(project ? { "openai-project": project } : {}),
-      },
-    },
-    policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(COREWEAVE_BASE_URL),
+    init: { headers: { Accept: "application/json", ...COREWEAVE_REQUEST_HEADERS, ...headers } },
+    capture: false,
+    requireHttps: true,
+    maxRedirects: 0,
+    policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(url),
     auditContext: "coreweave-model-discovery",
   });
   try {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const body: unknown = await response.json();
-    const rows =
-      body && typeof body === "object" && "data" in body && Array.isArray(body.data)
-        ? body.data
-        : [];
-    if (rows.length) {
-      for (const [entry, value] of discoveryCache)
-        if (value.expires <= Date.now()) discoveryCache.delete(entry);
-      if (discoveryCache.size >= 100) discoveryCache.delete(discoveryCache.keys().next().value!);
-      discoveryCache.set(key, {
-        rows,
-        expires: Date.now() + COREWEAVE_DISCOVERY_CACHE_TTL_MS,
-      });
-    }
-    return rows;
+    if (!response.ok) throw new HttpError(response.status);
+    return await response.json();
   } finally {
     await release();
   }
 }
 
-/**
- * Discovers CoreWeave models from the live `/models` endpoint, mapping known ids
- * onto the verified manifest catalog without guessing metadata for unknown ids.
- * Falls back to the static catalog whenever discovery is unavailable.
- */
+class HttpError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+
+// Public metadata can be shared. Account listings must stay scoped to the credential and project.
+function discoveryCache<T>(label: string) {
+  const entries = new Map<string, { time: number; value: T }>();
+  const pending = new Map<string, Promise<T | undefined>>();
+  return async (key: string, load: () => Promise<T>): Promise<T | undefined> => {
+    const cached = entries.get(key);
+    if (cached && Date.now() - cached.time < COREWEAVE_DISCOVERY_CACHE_TTL_MS) return cached.value;
+    const running = pending.get(key);
+    if (running) return running;
+    const request = load()
+      .then((value) => {
+        entries.delete(key);
+        if (entries.size >= 100) entries.delete(entries.keys().next().value!);
+        entries.set(key, { time: Date.now(), value });
+        return value;
+      })
+      .catch((error) => {
+        const status = error instanceof HttpError ? error.status : undefined;
+        const transient = !status || status >= 500 || status === 408 || status === 429;
+        const stale =
+          cached && transient && Date.now() - cached.time < COREWEAVE_DISCOVERY_MAX_AGE_MS;
+        if (!stale) entries.delete(key);
+        const reason = status ? ` (HTTP ${status})` : "";
+        log.warn(
+          `${label} refresh failed${reason}${stale ? ", using last successful result" : ""}`,
+        );
+        return stale ? cached.value : undefined;
+      })
+      .finally(() => pending.delete(key));
+    pending.set(key, request);
+    return request;
+  };
+}
+
+const getMetadata = discoveryCache<Map<string, ModelDefinitionConfig>>("CoreWeave metadata");
+const getListing = discoveryCache<CoreweaveModelRow[]>("CoreWeave model listing");
+
 export async function discoverCoreweaveModels(
   apiKey?: string,
   project?: string,
 ): Promise<ModelDefinitionConfig[]> {
-  try {
-    const rows = await fetchCoreweaveModelRows(normalizeOptionalString(apiKey), project);
-    if (rows.length === 0) {
-      log.warn("No models in /models response, using static catalog");
-      return staticCoreweaveModelDefinitions();
-    }
-
-    return mapCoreweaveModelRows(rows as CoreweaveModelRow[]);
-  } catch (error) {
-    log.warn(`Discovery failed: ${String(error)}, using static catalog`);
-    return staticCoreweaveModelDefinitions();
-  }
+  const credential = normalizeOptionalString(apiKey);
+  if (!credential) return [];
+  const key = coreweaveModelRowsCacheKey({ apiKey: credential, project });
+  const [metadata, rows] = await Promise.all([
+    getMetadata(COREWEAVE_CATALOG_URL, async () =>
+      readCoreweaveCatalog(await fetchJson(COREWEAVE_CATALOG_URL, {})),
+    ),
+    getListing(key, async () => {
+      const body = await fetchJson(`${COREWEAVE_BASE_URL}/models`, {
+        Authorization: `Bearer ${credential}`,
+        ...(project ? { "openai-project": project } : {}),
+      });
+      if (!body || typeof body !== "object" || !("data" in body) || !Array.isArray(body.data))
+        throw new Error("Invalid CoreWeave model listing");
+      if (body.data.length && !body.data.some((row) => normalizeOptionalString(row?.id)))
+        throw new Error("No valid CoreWeave model IDs");
+      return body.data;
+    }),
+  ]);
+  return mapCoreweaveModelRows(rows ?? [], metadata ?? bundled);
 }
 
-/** Keeps verified metadata authoritative when the discovery endpoint is stale. */
-export function mapCoreweaveModelRows(rows: readonly CoreweaveModelRow[]): ModelDefinitionConfig[] {
-  const catalogById = new Map(COREWEAVE_MODEL_CATALOG.map((model) => [model.id, model]));
+export function mapCoreweaveModelRows(
+  rows: readonly CoreweaveModelRow[],
+  catalog: ReadonlyMap<string, ModelDefinitionConfig> = bundled,
+): ModelDefinitionConfig[] {
   const seen = new Set<string>();
   const models: ModelDefinitionConfig[] = [];
   for (const row of rows) {
     const id = normalizeOptionalString(row?.id);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const known = catalogById.get(id);
-    if (!known) {
-      log.warn(
-        `Skipping model without verified metadata: ${id}; update the catalog or configure it explicitly`,
-      );
-      continue;
-    }
-    models.push(buildCoreweaveModelDefinition(known));
+    const known = catalog.get(id);
+    if (known) models.push(buildCoreweaveModelDefinition(known));
   }
   return models;
 }
