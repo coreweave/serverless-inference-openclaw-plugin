@@ -62,40 +62,34 @@ project:
 }
 ```
 
-When `project` is set, OpenClaw attaches `openai-project: team/project` to every
-request (chat and model discovery). When unset, no header is sent.
+The plugin sends `openai-project` on inference and authenticated model listing
+requests when configured. The public catalog request carries neither your key nor your project.
 
 ## Models
 
-The plugin ships a verified catalog and filters it by IDs returned from the live `/v1/models`
-endpoint, falling back to the bundled catalog if discovery fails or returns no rows. Catalog
-metadata was checked on **2026-10-07** against the [CoreWeave catalog feed](https://trace.wandb.ai/inference/modelsdev/models). Models past their published retirement date are excluded. See [catalog provenance](./CATALOG_PROVENANCE.md)
-for field mapping and lifecycle details.
+Run `openclaw models list --provider coreweave` to see the catalog. On versions
+that support `--refresh`, add it to request a fresh discovery pass. The plugin
+matches the IDs available to your key and project with the
+[CoreWeave catalog](https://trace.wandb.ai/inference/modelsdev/models) for current
+prices, token limits and capabilities. New models appear once both sources list
+them. Deprecated, retired and unverified entries are skipped.
 
-| Model ID | Context tokens | Input | Reasoning |
-| --- | --- | --- | --- |
-| `moonshotai/Kimi-K2.7-Code` | 262144 | text, image | Yes |
-| `moonshotai/Kimi-K2.6` | 262144 | text, image | Yes |
-| `deepseek-ai/DeepSeek-V3.1` | 161000 | text | No |
-| `Qwen/Qwen3.6-35B-A3B` | 262144 | text, image | Yes |
-| `nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B` | 262144 | text | Yes |
-| `openai/gpt-oss-120b` | 131072 | text | Yes |
-| `openai/gpt-oss-20b` | 131072 | text | Yes |
-| `google/gemma-4-31B-it` | 262144 | text, image | Yes |
-| `meta-llama/Llama-3.3-70B-Instruct` | 128000 | text | No |
-| `meta-llama/Llama-3.1-8B-Instruct` | 131072 | text | No |
-| `ibm-granite/granite-4.2-8b` | 131072 | text | Yes |
-| `MiniMaxAI/MiniMax-M3` | 262144 | text, image | Yes |
-| `zai-org/GLM-5.3-Flash` | 1048576 | text, image | Yes |
-| `zai-org/GLM-5.2` | 1048576 | text | Yes |
-| `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B` | 262144 | text | Yes |
-| `Qwen/Qwen3.8-27B` | 262144 | text, image | Yes |
-| `deepseek-ai/DeepSeek-V4-Pro-0813` | 1048576 | text | Yes |
-| `deepseek-ai/DeepSeek-V4-Flash-0731` | 262144 | text | Yes |
-| `deepseek-ai/DeepSeek-V4.1-Flash` | 1048576 | text, image | Yes |
-| `google/gemma-4-26B-A4B-it` | 262144 | text, image | Yes |
+The plugin caches successful results in memory for five minutes. During a
+temporary failure it can reuse results up to an hour old. Without usable public
+metadata, discovery uses the [bundled snapshot](./CATALOG_PROVENANCE.md) for
+IDs in your listing. An empty listing or a rejected key clears prior access
+results. The snapshot is also available for credential-free setup.
 
-`openclaw models list --provider coreweave` shows live model IDs that have verified metadata in this plugin. IDs missing from the verified catalog are skipped with a warning; update the plugin or configure their confirmed metadata explicitly. This prevents a stale discovery response from reintroducing a retired model.
+### Upgrading from 0.1.3 or earlier
+
+Earlier setup copied the catalog into your config, which can override live
+prices or keep obsolete models visible.
+
+Run `openclaw coreweave migrate` to preview the number of matching entries.
+To apply the cleanup, run `openclaw coreweave migrate --apply`. It removes unchanged entries from
+a complete generated catalog in merge mode. Edited models, custom models,
+aliases, credentials, model policies and project settings stay in place.
+Review any intentionally pinned models or partial lists separately.
 
 ## Config file example
 
@@ -111,17 +105,7 @@ for field mapping and lifecycle details.
         baseUrl: "https://api.inference.wandb.ai/v1",
         apiKey: "${FORGE_API_KEY}",
         api: "openai-completions",
-        models: [
-          {
-            id: "moonshotai/Kimi-K2.6",
-            name: "Kimi K2.6",
-            reasoning: true,
-            input: ["text", "image"],
-            cost: { input: 0.65, output: 3.41, cacheRead: 0.15 },
-            contextWindow: 262144,
-            maxTokens: 262144,
-          },
-        ],
+        models: [],
       },
     },
   },
@@ -135,7 +119,7 @@ for field mapping and lifecycle details.
 - **Attributing usage to a team/project** — usage attribution is optional; set
   the `project` plugin config to `team/project` if you belong to multiple teams.
 - **Connection issues** — the endpoint is `https://api.inference.wandb.ai/v1`;
-  ensure your network allows HTTPS to that host.
+  allow HTTPS to that host and `trace.wandb.ai` for model metadata.
 
 ## Development
 
