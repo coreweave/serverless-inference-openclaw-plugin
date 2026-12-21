@@ -47,14 +47,26 @@ it("preserves modified rows, custom models and unrelated settings on an upgrade"
   expect(planCatalogMigration(plan.config)).toBeUndefined();
 });
 
+it.each<ModelProviderConfig["headers"]>([undefined, {}, { "openai-project": "team/project" }])(
+  "migrates the v0.1.2 catalog without a User-Agent (headers %j)",
+  (headers) => {
+    expect(planCatalogMigration(config({ headers }))).toEqual({
+      count: generated.length,
+      config: config({ headers, models: [] }),
+    });
+  },
+);
+
 it("leaves curated lists, replace mode and other endpoints or clients alone", () => {
   const replace = config();
   replace.models!.mode = "replace";
   for (const cfg of [
     replace,
     config({ models: provider.models.slice(1) }),
+    config({ headers: undefined, models: provider.models.slice(1) }),
     config({ baseUrl: "https://example.org" }),
-    config({ headers: {} }),
+    config({ headers: { "User-Agent": "other-client" } }),
+    config({ headers: { "user-agent": "other-client" } }),
     {},
   ]) {
     expect(planCatalogMigration(cfg)).toBeUndefined();

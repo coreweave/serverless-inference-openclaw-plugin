@@ -16,13 +16,17 @@ const generated = new Map(generatedRows.map((row) => [row.id, row]));
 export function planCatalogMigration(cfg: OpenClawConfig) {
   const provider = cfg.models?.providers?.coreweave;
   const agent = provider?.headers?.["User-Agent"];
+  // v0.1.2 wrote no User-Agent and could include only the project scope.
+  const legacyHeaders =
+    agent === undefined
+      ? Object.keys(provider?.headers ?? {}).every((key) => key === "openai-project")
+      : typeof agent === "string" && /^openclaw-coreweave\/0\.1\.[0-3]$/.test(agent);
   if (
     !provider ||
     cfg.models?.mode === "replace" ||
     provider.baseUrl !== "https://api.inference.wandb.ai/v1" ||
     provider.api !== "openai-completions" ||
-    typeof agent !== "string" ||
-    !/^openclaw-coreweave\/0\.1\.[0-3]$/.test(agent) ||
+    !legacyHeaders ||
     !Array.isArray(provider.models)
   )
     return;
