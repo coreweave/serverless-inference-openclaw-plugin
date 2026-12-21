@@ -16,6 +16,7 @@ export async function registerSingleProviderPlugin(
 ): Promise<ProviderPlugin> {
   let registered: ProviderPlugin | undefined;
   const api = {
+    registerCli() {},
     registerProvider(provider: ProviderPlugin) {
       registered = provider;
     },
